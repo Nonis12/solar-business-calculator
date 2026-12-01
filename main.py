@@ -1,6 +1,8 @@
-"""Solar Business Calculator - version 1 (core features).
+"""Solar Business Calculator - version 2
 
 Estimates whether a solar PV installation makes financial sense.
+Includes panel degradation, electricity price growth, and saving
+results to a text file.
 """
 
 
@@ -30,6 +32,18 @@ def get_non_negative_number(prompt):
             print("Invalid input. Please enter a number.")
 
 
+def get_positive_integer(prompt):
+    """Keep asking until the user enters a whole number greater than 0."""
+    while True:
+        try:
+            value = int(input(prompt))
+            if value > 0:
+                return value
+            print("Please enter a whole number greater than 0.")
+        except ValueError:
+            print("Invalid input. Please enter a whole number.")
+
+
 # ---------- Calculation functions ----------
 
 def total_investment(equipment_cost, installation_cost):
@@ -44,17 +58,46 @@ def annual_net_benefit(savings, maintenance):
     return savings - maintenance
 
 
-def payback_period(investment, net_benefit):
+def yearly_projection(investment, production, price, maintenance,
+                      lifetime, degradation_pct, price_growth_pct):
+    """Return a list of (year, net_benefit, cumulative) for each year.
+
+    Production falls by degradation_pct every year and the electricity
+    price rises by price_growth_pct every year.
+    """
+    rows = []
+    cumulative = -investment
+    for year in range(1, lifetime + 1):
+        current_production = production * (1 - degradation_pct / 100) ** (year - 1)
+        current_price = price * (1 + price_growth_pct / 100) ** (year - 1)
+        net = current_production * current_price - maintenance
+        cumulative += net
+        rows.append((year, net, cumulative))
+    return rows
+
+
+def payback_from_projection(rows):
     """Years needed to earn back the investment (None if never)."""
-    if net_benefit <= 0:
-        return None
-    return investment / net_benefit
+    for year, net, cumulative in rows:
+        if cumulative >= 0:
+            previous = cumulative - net          # balance at start of the year
+            fraction = -previous / net           # part of the year needed
+            return (year - 1) + fraction
+    return None
 
 
-def roi_percent(investment, net_benefit, lifetime_years):
+def roi_percent(investment, final_cumulative):
     """Total return over the system's lifetime, in percent."""
-    total_gain = net_benefit * lifetime_years - investment
-    return total_gain / investment * 100
+    return final_cumulative / investment * 100
+
+
+# ---------- File saving ----------
+
+def save_results(lines, filename="solar_results.txt"):
+    """Add the results to a text file (each scenario is appended)."""
+    with open(filename, "a", encoding="utf-8") as file:
+        file.write("\n".join(lines))
+        file.write("\n" + "-" * 40 + "\n\n")
 
 
 # ---------- Program flow ----------
@@ -67,32 +110,63 @@ def run_scenario():
     production = get_positive_number("Estimated annual production (kWh): ")
     price = get_positive_number("Electricity price (EUR per kWh): ")
     maintenance = get_non_negative_number("Annual maintenance cost (EUR): ")
-    lifetime = get_positive_number("System lifetime (years, e.g. 25): ")
+    lifetime = get_positive_integer("System lifetime (whole years, e.g. 25): ")
+    degradation = get_non_negative_number(
+        "Yearly panel degradation (%, e.g. 0.5, or 0 for none): ")
+    price_growth = get_non_negative_number(
+        "Yearly electricity price growth (%, e.g. 2, or 0 for none): ")
 
     investment = total_investment(equipment, installation)
     savings = annual_savings(production, price)
-    net_benefit = annual_net_benefit(savings, maintenance)
-    payback = payback_period(investment, net_benefit)
-    roi = roi_percent(investment, net_benefit, lifetime)
+    first_year_benefit = annual_net_benefit(savings, maintenance)
 
-    print("\n--- Results ---")
-    print(f"Total investment:       {investment:,.2f} EUR")
-    print(f"Cost per kW installed:  {investment / system_size:,.2f} EUR/kW")
-    print(f"Annual savings:         {savings:,.2f} EUR")
-    print(f"Annual net benefit:     {net_benefit:,.2f} EUR")
+    rows = yearly_projection(investment, production, price, maintenance,
+                             lifetime, degradation, price_growth)
+    payback = payback_from_projection(rows)
+    final_cumulative = rows[-1][2]
+    roi = roi_percent(investment, final_cumulative)
+
+    # Build the results as a list of lines (used for printing AND saving)
+    lines = [
+        "--- Results ---",
+        f"System size:            {system_size:,.1f} kW",
+        f"Total investment:       {investment:,.2f} EUR",
+        f"Cost per kW installed:  {investment / system_size:,.2f} EUR/kW",
+        f"Year-1 savings:         {savings:,.2f} EUR",
+        f"Year-1 net benefit:     {first_year_benefit:,.2f} EUR",
+        f"Degradation / price growth: {degradation}% / {price_growth}% per year",
+    ]
 
     if payback is None:
-        print("Payback period:         never (annual benefit is not positive)")
+        lines.append("Payback period:         never within the system lifetime")
     else:
-        print(f"Payback period:         {payback:.1f} years")
-    print(f"ROI over {lifetime:.0f} years:     {roi:.1f} %")
+        lines.append(f"Payback period:         {payback:.1f} years")
+    lines.append(f"Net profit over {lifetime} years: {final_cumulative:,.2f} EUR")
+    lines.append(f"ROI over {lifetime} years:     {roi:.1f} %")
 
     # Verdict (conditions)
-    if payback is None or payback > lifetime:
-        print("\nVerdict: NOT profitable with these numbers.")
+    if payback is None:
+        lines.append("\nVerdict: NOT profitable with these numbers.")
     else:
-        print(f"\nVerdict: PROFITABLE - you earn back the investment in "
-              f"{payback:.1f} years.")
+        lines.append(f"\nVerdict: PROFITABLE - you earn back the investment "
+                     f"in {payback:.1f} years.")
+
+    print()
+    for line in lines:
+        print(line)
+
+    # Optional: year-by-year table
+    show_table = input("\nShow year-by-year table? (y/n): ").strip().lower()
+    if show_table == "y":
+        print(f"\n{'Year':<6}{'Net benefit':>14}{'Cumulative':>16}")
+        for year, net, cumulative in rows:
+            print(f"{year:<6}{net:>14,.2f}{cumulative:>16,.2f}")
+
+    # Optional: save to file
+    save = input("\nSave these results to a file? (y/n): ").strip().lower()
+    if save == "y":
+        save_results(lines)
+        print("Results saved to solar_results.txt")
 
 
 def main():
